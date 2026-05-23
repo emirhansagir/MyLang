@@ -1,0 +1,595 @@
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+// =========================================================================
+// 1. SÖZCÜKSEL ANALİZ (LEXER & TOKENS)
+// =========================================================================
+enum TokenType {
+    KEYWORD,      // eger, degilse, iken, yazdir, dogru, yanlis
+    IDENTIFIER,   // Değişken adları
+    NUMBER,       // Tamsayılar
+    OPERATOR,     // +, -, *, /, <, >, =, ##, $$, ^^, ££
+    PUNCTUATION,  // ., ?, (, )
+    EOF           // Dosya sonu (End of File)
+}
+class Token {
+    private final TokenType type;
+    private final String value;
+    private final int line;
+    private final int column;
+    public Token(TokenType type, String value, int line, int column) {
+        this.type = type;
+        this.value = value;
+        this.line = line;
+        this.column = column;
+    }
+    public TokenType getType() { return type; }
+    public String getValue() { return value; }
+    public int getLine() { return line; }
+    public int getColumn() { return column; }
+    @Override
+    public String toString() {
+        return String.format("[Satır %02d, Sütun %02d] %-12s : '%s'", line, column, type, value);
+    }
+}
+class Lexer {
+    private final String sourceCode;
+    private int position;
+    private int line;
+    private int column;
+    private char currentChar;
+    public Lexer(String sourceCode) {
+        this.sourceCode = sourceCode != null ? sourceCode : "";
+        this.position = 0;
+        this.line = 1;
+        this.column = 1;
+        this.currentChar = this.sourceCode.length() > 0 ? this.sourceCode.charAt(0) : '\0';
+    }
+    private void advance() {
+        char prevChar = currentChar;
+        position++;
+        if (position < sourceCode.length()) {
+            currentChar = sourceCode.charAt(position);
+        } else {
+            currentChar = '\0';
+        }
+        if (prevChar == '\n') {
+            line++;
+            column = 1;
+        } else if (prevChar == '\r') {
+            if (currentChar != '\n') {
+                line++;
+                column = 1;
+            }
+        } else {
+            column++;
+        }
+    }
+    private char peek() {
+        if (position + 1 < sourceCode.length()) {
+            return sourceCode.charAt(position + 1);
+        }
+        return '\0';
+    }
+    private void skipWhitespace() {
+        while (currentChar != '\0' && Character.isWhitespace(currentChar)) {
+            advance();
+        }
+    }
+    private String readNumber() {
+        StringBuilder sb = new StringBuilder();
+        while (currentChar != '\0' && Character.isDigit(currentChar)) {
+            sb.append(currentChar);
+            advance();
+        }
+        return sb.toString();
+    }
+    private String readWord() {
+        StringBuilder sb = new StringBuilder();
+        while (currentChar != '\0' && (Character.isLetterOrDigit(currentChar) || currentChar == '_')) {
+            sb.append(currentChar);
+            advance();
+        }
+        return sb.toString();
+    }
+    private boolean isKeyword(String word) {
+        return word.equals("eger") || word.equals("degilse") || word.equals("iken") 
+            || word.equals("yazdir") || word.equals("dogru") || word.equals("yanlis");
+    }
+    public Token nextToken() throws Exception {
+        while (currentChar != '\0') {
+            if (Character.isWhitespace(currentChar)) {
+                skipWhitespace();
+                continue;
+            }
+            int tokenLine = line;
+            int tokenColumn = column;
+            if (Character.isDigit(currentChar)) {
+                String number = readNumber();
+                return new Token(TokenType.NUMBER, number, tokenLine, tokenColumn);
+            }
+            if (Character.isLetter(currentChar) || currentChar == '_') {
+                String word = readWord();
+                TokenType type = isKeyword(word) ? TokenType.KEYWORD : TokenType.IDENTIFIER;
+                return new Token(type, word, tokenLine, tokenColumn);
+            }
+            // Çok Karakterli Operatörler (##, $$, ^^, ££)
+            if (currentChar == '#' && peek() == '#') {
+                advance(); advance();
+                return new Token(TokenType.OPERATOR, "##", tokenLine, tokenColumn);
+            }
+            if (currentChar == '$' && peek() == '$') {
+                advance(); advance();
+                return new Token(TokenType.OPERATOR, "$$", tokenLine, tokenColumn);
+            }
+            if (currentChar == '^' && peek() == '^') {
+                advance(); advance();
+                return new Token(TokenType.OPERATOR, "^^", tokenLine, tokenColumn);
+            }
+            if (currentChar == '£' && peek() == '£') {
+                advance(); advance();
+                return new Token(TokenType.OPERATOR, "££", tokenLine, tokenColumn);
+            }
+            // Tek Karakterli Operatörler
+            if (currentChar == '+' || currentChar == '-' || currentChar == '*' || currentChar == '/' || 
+                currentChar == '<' || currentChar == '>' || currentChar == '=') {
+                char op = currentChar;
+                advance();
+                return new Token(TokenType.OPERATOR, String.valueOf(op), tokenLine, tokenColumn);
+            }
+            // Noktalama İşaretleri
+            if (currentChar == '.' || currentChar == '?' || currentChar == '(' || currentChar == ')') {
+                char punct = currentChar;
+                advance();
+                return new Token(TokenType.PUNCTUATION, String.valueOf(punct), tokenLine, tokenColumn);
+            }
+            throw new Exception(String.format("Sözdizimsel Hata (Lexical Error): Geçersiz karakter '%c' Satır: %d, Sütun: %d", 
+                currentChar, tokenLine, tokenColumn));
+        }
+        return new Token(TokenType.EOF, "", line, column);
+    }
+}
+// =========================================================================
+// 2. AST (SOYUT SÖZDİZİM AĞACI) DÜĞÜMLERİ
+// =========================================================================
+abstract class ASTNode {}
+abstract class StatementNode extends ASTNode {}
+abstract class ExpressionNode extends ASTNode {}
+class ProgramNode extends ASTNode {
+    private final List<StatementNode> statements;
+    public ProgramNode(List<StatementNode> statements) { this.statements = statements; }
+    public List<StatementNode> getStatements() { return statements; }
+}
+class AssignmentNode extends StatementNode {
+    private final String variableName;
+    private final ExpressionNode value;
+    public AssignmentNode(String variableName, ExpressionNode value) {
+        this.variableName = variableName;
+        this.value = value;
+    }
+    public String getVariableName() { return variableName; }
+    public ExpressionNode getValue() { return value; }
+}
+class IfStatementNode extends StatementNode {
+    private final ExpressionNode condition;
+    private final List<StatementNode> thenBranch;
+    private final List<StatementNode> elseBranch;
+    public IfStatementNode(ExpressionNode condition, List<StatementNode> thenBranch, List<StatementNode> elseBranch) {
+        this.condition = condition;
+        this.thenBranch = thenBranch;
+        this.elseBranch = elseBranch;
+    }
+    public ExpressionNode getCondition() { return condition; }
+    public List<StatementNode> getThenBranch() { return thenBranch; }
+    public List<StatementNode> getElseBranch() { return elseBranch; }
+}
+class WhileStatementNode extends StatementNode {
+    private final ExpressionNode condition;
+    private final List<StatementNode> body;
+    public WhileStatementNode(ExpressionNode condition, List<StatementNode> body) {
+        this.condition = condition;
+        this.body = body;
+    }
+    public ExpressionNode getCondition() { return condition; }
+    public List<StatementNode> getBody() { return body; }
+}
+class PrintNode extends StatementNode {
+    private final ExpressionNode expression;
+    public PrintNode(ExpressionNode expression) { this.expression = expression; }
+    public ExpressionNode getExpression() { return expression; }
+}
+class BinaryExpressionNode extends ExpressionNode {
+    private final ExpressionNode left;
+    private final String operator;
+    private final ExpressionNode right;
+    private final int line;
+    private final int column;
+    public BinaryExpressionNode(ExpressionNode left, String operator, ExpressionNode right, int line, int column) {
+        this.left = left;
+        this.operator = operator;
+        this.right = right;
+        this.line = line;
+        this.column = column;
+    }
+    public ExpressionNode getLeft() { return left; }
+    public String getOperator() { return operator; }
+    public ExpressionNode getRight() { return right; }
+    public int getLine() { return line; }
+    public int getColumn() { return column; }
+}
+class LiteralNode extends ExpressionNode {
+    private final Object value;
+    public LiteralNode(Object value) { this.value = value; }
+    public Object getValue() { return value; }
+}
+class VariableNode extends ExpressionNode {
+    private final String name;
+    private final int line;
+    private final int column;
+    public VariableNode(String name, int line, int column) {
+        this.name = name;
+        this.line = line;
+        this.column = column;
+    }
+    public String getName() { return name; }
+    public int getLine() { return line; }
+    public int getColumn() { return column; }
+}
+// =========================================================================
+// 3. PARSER (SÖZDİZİMSEL ANALİZCİ)
+// =========================================================================
+class Parser {
+    private final Lexer lexer;
+    private Token currentToken;
+    private Token previousToken;
+    public Parser(Lexer lexer) throws Exception {
+        this.lexer = lexer;
+        this.currentToken = lexer.nextToken();
+    }
+    private void advance() throws Exception {
+        previousToken = currentToken;
+        currentToken = lexer.nextToken();
+    }
+    private boolean check(TokenType type) { return currentToken.getType() == type; }
+    private boolean checkPunctuation(String val) {
+        return check(TokenType.PUNCTUATION) && currentToken.getValue().equals(val);
+    }
+    private boolean isAtEnd() { return check(TokenType.EOF); }
+    private Token previous() { return previousToken; }
+    private Token consume(TokenType type, String errorMsg) throws Exception {
+        if (check(type)) {
+            Token t = currentToken;
+            advance();
+            return t;
+        }
+        throw new Exception(String.format("Sözdizimi Hatası (Syntax Error): %s Satır: %d, Sütun: %d", 
+            errorMsg, currentToken.getLine(), currentToken.getColumn()));
+    }
+    private Token consumePunctuation(String val, String errorMsg) throws Exception {
+        if (check(TokenType.PUNCTUATION) && currentToken.getValue().equals(val)) {
+            Token t = currentToken;
+            advance();
+            return t;
+        }
+        throw new Exception(String.format("Sözdizimi Hatası (Syntax Error): %s Satır: %d, Sütun: %d", 
+            errorMsg, currentToken.getLine(), currentToken.getColumn()));
+    }
+    private boolean matchKeyword(String val) throws Exception {
+        if (check(TokenType.KEYWORD) && currentToken.getValue().equals(val)) {
+            advance();
+            return true;
+        }
+        return false;
+    }
+    private boolean matchOperator(String val) throws Exception {
+        if (check(TokenType.OPERATOR) && currentToken.getValue().equals(val)) {
+            advance();
+            return true;
+        }
+        return false;
+    }
+    public ProgramNode parse() throws Exception {
+        List<StatementNode> statements = new ArrayList<>();
+        while (!isAtEnd()) {
+            statements.add(parseStatement());
+        }
+        return new ProgramNode(statements);
+    }
+    private StatementNode parseStatement() throws Exception {
+        if (matchKeyword("eger")) return parseIfStatement();
+        if (matchKeyword("iken")) return parseWhileStatement();
+        if (matchKeyword("yazdir")) return parsePrintStatement();
+        return parseAssignmentStatement();
+    }
+    private StatementNode parseIfStatement() throws Exception {
+        consumePunctuation("(", "Koşul ifadesinden önce '(' bekleniyor.");
+        ExpressionNode condition = parseExpression();
+        consumePunctuation(")", "Koşul ifadesinden sonra ')' bekleniyor.");
+        List<StatementNode> thenBranch = parseBlock();
+        List<StatementNode> elseBranch = null;
+        if (matchKeyword("degilse")) {
+            elseBranch = parseBlock();
+        }
+        return new IfStatementNode(condition, thenBranch, elseBranch);
+    }
+    private StatementNode parseWhileStatement() throws Exception {
+        consumePunctuation("(", "Döngü koşulundan önce '(' bekleniyor.");
+        ExpressionNode condition = parseExpression();
+        consumePunctuation(")", "Döngü koşulundan sonra ')' bekleniyor.");
+        List<StatementNode> body = parseBlock();
+        return new WhileStatementNode(condition, body);
+    }
+    private StatementNode parsePrintStatement() throws Exception {
+        consumePunctuation("(", "yazdir ifadesinden önce '(' bekleniyor.");
+        ExpressionNode expression = parseExpression();
+        consumePunctuation(")", "yazdir ifadesinden sonra ')' bekleniyor.");
+        consumePunctuation(".", "İfade sonlarında '.' nokta işareti bekleniyor.");
+        return new PrintNode(expression);
+    }
+    private StatementNode parseAssignmentStatement() throws Exception {
+        Token varToken = consume(TokenType.IDENTIFIER, "Değişken ismi bekleniyor.");
+        
+        if (!(check(TokenType.OPERATOR) && currentToken.getValue().equals("="))) {
+            throw new Exception(String.format("Sözdizimi Hatası (Syntax Error): '=' bekleniyor. Satır: %d, Sütun: %d", 
+                currentToken.getLine(), currentToken.getColumn()));
+        }
+        advance(); 
+        ExpressionNode value = parseExpression();
+        consumePunctuation(".", "İfade sonlarında '.' nokta işareti bekleniyor.");
+        return new AssignmentNode(varToken.getValue(), value);
+    }
+    private List<StatementNode> parseBlock() throws Exception {
+        consumePunctuation("?", "Kod bloğu başlangıcında '?' sembolü bekleniyor.");
+        List<StatementNode> statements = new ArrayList<>();
+        while (!checkPunctuation("?") && !isAtEnd()) {
+            statements.add(parseStatement());
+        }
+        consumePunctuation("?", "Kod bloğu bitişinde '?' sembolü bekleniyor.");
+        return statements;
+    }
+    private ExpressionNode parseExpression() throws Exception { return parseLogicalOr(); }
+    private ExpressionNode parseLogicalOr() throws Exception {
+        ExpressionNode expr = parseLogicalAnd();
+        while (matchOperator("££")) {
+            Token op = previous();
+            ExpressionNode right = parseLogicalAnd();
+            expr = new BinaryExpressionNode(expr, op.getValue(), right, op.getLine(), op.getColumn());
+        }
+        return expr;
+    }
+    private ExpressionNode parseLogicalAnd() throws Exception {
+        ExpressionNode expr = parseEquality();
+        while (matchOperator("^^")) {
+            Token op = previous();
+            ExpressionNode right = parseEquality();
+            expr = new BinaryExpressionNode(expr, op.getValue(), right, op.getLine(), op.getColumn());
+        }
+        return expr;
+    }
+    private ExpressionNode parseEquality() throws Exception {
+        ExpressionNode expr = parseRelational();
+        while (matchOperator("##") || matchOperator("$$")) {
+            Token op = previous();
+            ExpressionNode right = parseRelational();
+            expr = new BinaryExpressionNode(expr, op.getValue(), right, op.getLine(), op.getColumn());
+        }
+        return expr;
+    }
+    private ExpressionNode parseRelational() throws Exception {
+        ExpressionNode expr = parseAdditive();
+        while (matchOperator("<") || matchOperator(">")) {
+            Token op = previous();
+            ExpressionNode right = parseAdditive();
+            expr = new BinaryExpressionNode(expr, op.getValue(), right, op.getLine(), op.getColumn());
+        }
+        return expr;
+    }
+    private ExpressionNode parseAdditive() throws Exception {
+        ExpressionNode expr = parseMultiplicative();
+        while (matchOperator("+") || matchOperator("-")) {
+            Token op = previous();
+            ExpressionNode right = parseMultiplicative();
+            expr = new BinaryExpressionNode(expr, op.getValue(), right, op.getLine(), op.getColumn());
+        }
+        return expr;
+    }
+    private ExpressionNode parseMultiplicative() throws Exception {
+        ExpressionNode expr = parsePrimary();
+        while (matchOperator("*") || matchOperator("/")) {
+            Token op = previous();
+            ExpressionNode right = parsePrimary();
+            expr = new BinaryExpressionNode(expr, op.getValue(), right, op.getLine(), op.getColumn());
+        }
+        return expr;
+    }
+    private ExpressionNode parsePrimary() throws Exception {
+        if (matchKeyword("dogru")) return new LiteralNode(true);
+        if (matchKeyword("yanlis")) return new LiteralNode(false);
+        if (check(TokenType.NUMBER)) {
+            Token t = currentToken;
+            advance();
+            return new LiteralNode(Integer.parseInt(t.getValue()));
+        }
+        if (check(TokenType.IDENTIFIER)) {
+            Token t = currentToken;
+            advance();
+            return new VariableNode(t.getValue(), t.getLine(), t.getColumn());
+        }
+        if (checkPunctuation("(")) {
+            advance(); 
+            ExpressionNode expr = parseExpression();
+            consumePunctuation(")", "Beklenen ')'.");
+            return expr;
+        }
+        throw new Exception(String.format("Sözdizimi Hatası (Syntax Error): Geçersiz ifade başlangıcı '%s' Satır: %d, Sütun: %d", 
+            currentToken.getValue(), currentToken.getLine(), currentToken.getColumn()));
+    }
+}
+// =========================================================================
+// 4. ANLAMSAL ANALİZ VE ÇALIŞTIRICI (EVALUATOR & ENVIRONMENT)
+// =========================================================================
+class Environment {
+    private final Map<String, Object> values = new HashMap<>();
+    public void define(String name, Object value) { values.put(name, value); }
+    public Object get(String name, int line, int column) throws Exception {
+        if (values.containsKey(name)) {
+            return values.get(name);
+        }
+        throw new Exception(String.format("Çalışma Zamanı Hatası (Runtime Error): Tanımlanmamış değişken '%s' Satır: %d, Sütun: %d", 
+            name, line, column));
+    }
+}
+class Evaluator {
+    private final Environment environment = new Environment();
+    public void execute(ProgramNode program) throws Exception {
+        for (StatementNode stmt : program.getStatements()) {
+            executeStatement(stmt);
+        }
+    }
+    private void executeStatement(StatementNode stmt) throws Exception {
+        if (stmt instanceof AssignmentNode) {
+            AssignmentNode assignment = (AssignmentNode) stmt;
+            Object value = evaluateExpression(assignment.getValue());
+            environment.define(assignment.getVariableName(), value);
+        } 
+        else if (stmt instanceof PrintNode) {
+            PrintNode printNode = (PrintNode) stmt;
+            Object value = evaluateExpression(printNode.getExpression());
+            if (value instanceof Boolean) {
+                System.out.println((Boolean) value ? "dogru" : "yanlis");
+            } else {
+                System.out.println(value);
+            }
+        } 
+        else if (stmt instanceof IfStatementNode) {
+            IfStatementNode ifStmt = (IfStatementNode) stmt;
+            Object conditionValue = evaluateExpression(ifStmt.getCondition());
+            if (!(conditionValue instanceof Boolean)) {
+                throw new Exception("Çalışma Zamanı Hatası: 'eger' koşulu Boolean bir değer dönmelidir.");
+            }
+            if ((Boolean) conditionValue) {
+                for (StatementNode s : ifStmt.getThenBranch()) executeStatement(s);
+            } else if (ifStmt.getElseBranch() != null) {
+                for (StatementNode s : ifStmt.getElseBranch()) executeStatement(s);
+            }
+        } 
+        else if (stmt instanceof WhileStatementNode) {
+            WhileStatementNode whileStmt = (WhileStatementNode) stmt;
+            while (true) {
+                Object conditionValue = evaluateExpression(whileStmt.getCondition());
+                if (!(conditionValue instanceof Boolean)) {
+                    throw new Exception("Çalışma Zamanı Hatası: 'iken' döngü koşulu Boolean bir değer dönmelidir.");
+                }
+                if (!(Boolean) conditionValue) break;
+                for (StatementNode s : whileStmt.getBody()) executeStatement(s);
+            }
+        }
+    }
+    private Object evaluateExpression(ExpressionNode expr) throws Exception {
+        if (expr instanceof LiteralNode) return ((LiteralNode) expr).getValue();
+        if (expr instanceof VariableNode) {
+            VariableNode varNode = (VariableNode) expr;
+            return environment.get(varNode.getName(), varNode.getLine(), varNode.getColumn());
+        }
+        if (expr instanceof BinaryExpressionNode) {
+            BinaryExpressionNode binaryExpr = (BinaryExpressionNode) expr;
+            Object left = evaluateExpression(binaryExpr.getLeft());
+            Object right = evaluateExpression(binaryExpr.getRight());
+            String op = binaryExpr.getOperator();
+            int line = binaryExpr.getLine();
+            int col = binaryExpr.getColumn();
+            switch (op) {
+                case "+":
+                    checkIntegerOperands(op, left, right, line, col);
+                    return (Integer) left + (Integer) right;
+                case "-":
+                    checkIntegerOperands(op, left, right, line, col);
+                    return (Integer) left - (Integer) right;
+                case "*":
+                    checkIntegerOperands(op, left, right, line, col);
+                    return (Integer) left * (Integer) right;
+                case "/":
+                    checkIntegerOperands(op, left, right, line, col);
+                    if ((Integer) right == 0) {
+                        throw new Exception(String.format("Çalışma Zamanı Hatası: Sıfıra bölme hatası! Satır: %d, Sütun: %d", line, col));
+                    }
+                    return (Integer) left / (Integer) right;
+                case "<":
+                    checkIntegerOperands(op, left, right, line, col);
+                    return (Integer) left < (Integer) right;
+                case ">":
+                    checkIntegerOperands(op, left, right, line, col);
+                    return (Integer) left > (Integer) right;
+                case "##":
+                    checkSameType(op, left, right, line, col);
+                    return Objects.equals(left, right);
+                case "$$":
+                    checkSameType(op, left, right, line, col);
+                    return !Objects.equals(left, right);
+                case "^^":
+                    checkBooleanOperands(op, left, right, line, col);
+                    return (Boolean) left && (Boolean) right;
+                case "££":
+                    checkBooleanOperands(op, left, right, line, col);
+                    return (Boolean) left || (Boolean) right;
+                default:
+                    throw new Exception(String.format("Çalışma Zamanı Hatası: Geçersiz operatör '%s' Satır: %d, Sütun: %d", op, line, col));
+            }
+        }
+        throw new Exception("Çalışma Zamanı Hatası: Bilinmeyen AST düğümü.");
+    }
+    private void checkIntegerOperands(String op, Object left, Object right, int line, int col) throws Exception {
+        if (left instanceof Integer && right instanceof Integer) return;
+        throw new Exception(String.format("Çalışma Zamanı Hatası (Runtime Error): '%s' operatörü sadece tamsayılar ile kullanılabilir. Alınan: %s ve %s. Satır: %d, Sütun: %d", 
+            op, getTypeName(left), getTypeName(right), line, col));
+    }
+    private void checkBooleanOperands(String op, Object left, Object right, int line, int col) throws Exception {
+        if (left instanceof Boolean && right instanceof Boolean) return;
+        throw new Exception(String.format("Çalışma Zamanı Hatası (Runtime Error): '%s' operatörü sadece mantıksal değerler (dogru/yanlis) ile kullanılabilir. Alınan: %s ve %s. Satır: %d, Sütun: %d", 
+            op, getTypeName(left), getTypeName(right), line, col));
+    }
+    private void checkSameType(String op, Object left, Object right, int line, int col) throws Exception {
+        if (left != null && right != null && left.getClass().equals(right.getClass())) return;
+        throw new Exception(String.format("Çalışma Zamanı Hatası (Runtime Error): '%s' operatörü için tipler eşleşmelidir. Alınan: %s ve %s. Satır: %d, Sütun: %d", 
+            op, getTypeName(left), getTypeName(right), line, col));
+    }
+    private String getTypeName(Object val) {
+        if (val == null) return "null";
+        if (val instanceof Integer) return "tamsayı (Integer)";
+        if (val instanceof Boolean) return "mantıksal (Boolean)";
+        return val.getClass().getSimpleName();
+    }
+}
+// =========================================================================
+// 5. ANA SINIF (DOSYADAN OKUYUP ÇALIŞTIRAN)
+// =========================================================================
+public class Main {
+    public static void main(String[] args) {
+        if (args.length == 0) {
+            System.out.println("Hata: Lütfen çalıştırılacak MyLang kaynak dosyasının yolunu belirtin.");
+            System.out.println("Kullanım: java Main <dosya_yolu.mylang>");
+            System.exit(1);
+        }
+        String dosyaYolu = args[0];
+        try {
+            // Belirtilen dosyayı diskten oku
+            String kaynakKod = new String(Files.readAllBytes(Paths.get(dosyaYolu)));
+            
+            // Yorumlayıcıyı çalıştır
+            Lexer lexer = new Lexer(kaynakKod);
+            Parser parser = new Parser(lexer);
+            ProgramNode program = parser.parse();
+            Evaluator evaluator = new Evaluator();
+            evaluator.execute(program);
+            
+        } catch (java.io.IOException e) {
+            System.err.println("Dosya Okuma Hatası: '" + dosyaYolu + "' dosyası bulunamadı!");
+        } catch (Exception e) {
+            System.err.println("[HATA] " + e.getMessage());
+        }
+    }
+}
