@@ -1,0 +1,25 @@
+//örnek1
+x = 100.
+y = dogru.
+yazdir(x).
+yazdir(y).
+
+
+//örnek2
+yas = 16.
+eger (yas > 18) ?
+    yazdir(dogru).
+? degilse ?
+    yazdir(yanlis).
+?
+
+
+//örnek3
+a = 5.
+b = 10.
+c = dogru.
+d = yanlis.
+durum1 = a $$ b ^^ c ## dogru.
+durum2 = a ## b ££ d $$ dogru.
+yazdir(durum1).
+yazdir(durum2).
